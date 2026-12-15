@@ -31,6 +31,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     state = get_state(chat_id)
     user_text = update.message.text
 
+    print(">>> 1. Start handle_message:", repr(user_text))
+
     messages = build_ollama_messages(state, user_text)
 
     try:
@@ -41,6 +43,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             state.config.temperature,
             state.config.max_tokens,
         )
+        print(">>> 2. Get answer from Ollama , lenght:", len(answer), "text:", repr(answer[:100]))
+
     except Exception as e:
         await reply_markdown(update, context, f"Error talking to Ollama: `{e}`")
         return
