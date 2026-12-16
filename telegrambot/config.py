@@ -7,13 +7,21 @@ from time import gmtime, strftime
 BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN", "PUT_YOUR_TOKEN_HERE") #<--- Change here your telegram bot token
 OLLAMA_BASE_URL: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434") #<--- Make sure ollama is running here
 
+# Numeric Telegram user ID of the owner. Settings commands are disabled while None.
+TELEGRAM_OWNER_ID: int | None = None  # <--- Change here your numeric Telegram user ID
+
+# Default generation settings, loaded again on every bot startup.
+DEFAULT_TEMPERATURE: float = 0.4
+DEFAULT_MAX_TOKENS: int = 16384  # 0 = automatic safe output limit
+
 # Default Model. For vision, the model must be vision-capable, e.g. llava
-DEFAULT_MODEL: str = os.getenv("OLLAMA_DEFAULT_MODEL", "gemma3:12b")  #<--- Change here your default model
+DEFAULT_MODEL: str = os.getenv("OLLAMA_DEFAULT_MODEL", "gemma3:4b")  #<--- Change here your default model
 VISION_MODEL = DEFAULT_MODEL
 
 DEFAULT_SYSTEM_PROMPT: str = (
     "You are TelegramBot, a helpful assistant running on top of a local model, talking to the user through Telegram API. "
     "Answer clearly and concisely and respond in Markdown."
+    "Диалог и ответы делай по русски, если вопрос явно не был задан на другом языке."
 )
 
 now = strftime("%Y-%m-%d", gmtime())

@@ -1,4 +1,15 @@
+--index-url https://pypi.org/simple
+--extra-index-url https://download.pytorch.org/whl/cu130
+
+# GPU-сборка PyTorch для NVIDIA / CUDA 13.0
+torch==2.14.1+cu130
+torchvision==0.29.1+cu130
+
 python-telegram-bot>=21.8
 requests>=2.31.0
 chatgpt-md-converter>=0.1.1
 ddgs>=9.0.0
+easyocr==1.7.2
+Pillow>=9.1.0
+telegram-text-splitter>=0.2.0
+PyMuPDF

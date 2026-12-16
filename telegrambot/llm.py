@@ -15,6 +15,7 @@ def call_ollama_chat(
     model: str,
     temperature: float,
     max_tokens: int,
+    context_length: int | None = None,
 ) -> str:
     """
     Call Ollama /api/chat with the given messages and return assistant content.
@@ -28,8 +29,10 @@ def call_ollama_chat(
     }
     if max_tokens > 0:
         payload["options"]["num_predict"] = max_tokens
+    if context_length:
+        payload["options"]["num_ctx"] = context_length
 
-    resp = requests.post(url, json=payload, timeout=120)
+    resp = requests.post(url, json=payload, timeout=240)
     resp.raise_for_status()
     data = resp.json()
     return data["message"]["content"]

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import List
+from functools import wraps
 from time import gmtime, strftime
 
 from telegram import Update
@@ -11,33 +11,66 @@ from telegram.ext import ContextTypes
 
 from web.web_tools import web_search, summarise_sources
 
-from .config import MODES
-from .state import get_state
+from .capabilities import detect_gpu, inspect_model
+from .config import MODES, TELEGRAM_OWNER_ID
+from .history_manager import compress_history_if_needed, history_token_count
+from .state import apply_model_profile, get_state, recalculate_chat_config
 from .markdown_utils import reply_markdown
 from .llm import call_ollama_chat, build_ollama_messages, list_ollama_models
 
 
+def owner_only(handler):
+    """Allow a command to change chat settings only for the configured owner."""
+    @wraps(handler)
+    async def wrapped(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        user = update.effective_user
+        if TELEGRAM_OWNER_ID is None:
+            await reply_markdown(
+                update,
+                context,
+                "Settings commands are disabled until `TELEGRAM_OWNER_ID` "
+                "is configured in `telegrambot/config.py`.",
+            )
+            return
+        if user is None or user.id != TELEGRAM_OWNER_ID:
+            await reply_markdown(
+                update,
+                context,
+                "This command is available only to the bot owner.",
+            )
+            return
+        return await handler(update, context)
+
+    return wrapped
+
+
 def get_help_markdown() -> str:
     return (
+        "Just send a message or use commands.\n\n"
         "**Commands**\n"
+        "/start - Show this help\n"
         "/help - List all commands\n"
         "/see_models - Show all available Ollama models\n"
         "/current_model - Show the current model\n"
-        "/change_model `<name>` - Switch to a different model\n"
-        "/reset - Clear the chat history\n"
-        "/set_system `<text>` - Set the system prompt\n"
+        "/change_model `<name>` - Switch model (owner only)\n"
+        "/reset - Clear the chat history (owner only)\n"
+        "/set_system `<text>` - Set the system prompt (owner only)\n"
         "/see_system - Show the current system prompt\n"
-        "/mode `<name>` - Change behavior (pre-defined system prompts)\n"
-        "/set_temperature `<float>` - Set creativity level\n"
+        "/mode `<name>` - Change behavior (owner only)\n"
+        "/set_temperature `<float>` - Set creativity level (owner only)\n"
         "/see_temperature - See the creativity level\n"
-        "/set_max_tokens `<int>` - Set max new tokens (0 = model default)\n"
+        "/set_max_tokens `<int>` - Set max new tokens (owner only; 0 = automatic safe limit)\n"
         "/see_max_tokens - See current max_tokens\n"
         "/context - Show current chat configuration\n"
         "/ping - Test responsiveness\n"
         "/summarize `<text>` - Summarize the given text\n"
         "/summarize_before - Summarize the conversation so far\n"
         "/translate `<lang>` `<text>` - Translate text with the model\n"
-        "/web `<query>` - Search the web and answer using DDGS results\n"
+        "/web `<query>` - Search the web and answer using DDGS results\n\n"
+        "Send a PDF to extract its text automatically. "
+        "Add a caption to ask the model about the recognized document.\n"
+        "Send several files as one Telegram album to analyze them together "
+        "in a single request."
     )
 
 
@@ -70,9 +103,20 @@ async def see_models(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 async def current_model(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     state = get_state(update.effective_chat.id)
-    await reply_markdown(update, context, f"Current model: `{state.config.model}`")
+    profile = state.config.model_profile
+    capabilities = ", ".join(profile.capabilities) if profile and profile.capabilities else "unknown"
+    vision = "yes" if profile and profile.supports_vision else "no"
+    await reply_markdown(
+        update,
+        context,
+        f"Current model: `{state.config.model}`\n"
+        f"Capabilities: `{capabilities}`\n"
+        f"Vision: `{vision}`\n"
+        f"Context: `{state.config.context_length}` tokens",
+    )
 
 
+@owner_only
 async def change_model(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     state = get_state(update.effective_chat.id)
     if not context.args:
@@ -83,16 +127,50 @@ async def change_model(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         )
         return
     new_model = " ".join(context.args).strip()
-    state.config.model = new_model
-    await reply_markdown(update, context, f"Model changed to `{new_model}`.")
+    try:
+        profile = await asyncio.to_thread(inspect_model, new_model)
+        gpu = await asyncio.to_thread(detect_gpu)
+    except Exception as exc:
+        await reply_markdown(
+            update,
+            context,
+            f"Cannot inspect model `{new_model}`: `{exc}`",
+        )
+        return
+
+    budget = apply_model_profile(state, profile, gpu)
+    await compress_history_if_needed(state)
+    capabilities = ", ".join(profile.capabilities) or "unknown"
+    gpu_text = (
+        f"{gpu.name}, {gpu.total_vram_bytes / (1024 ** 3):.1f} GiB VRAM"
+        if gpu and gpu.total_vram_bytes
+        else gpu.name if gpu else "not detected"
+    )
+    await reply_markdown(
+        update,
+        context,
+        f"Model changed to `{new_model}`.\n"
+        f"Capabilities: `{capabilities}`\n"
+        f"GPU: `{gpu_text}`\n"
+        f"Context: `{budget.context_tokens}` tokens\n"
+        f"History budget: `{budget.history_tokens}` tokens",
+    )
 
 
+@owner_only
 async def reset(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     state = get_state(update.effective_chat.id)
-    state.history.clear()
-    await reply_markdown(update, context, "Chat history cleared.")
+    async with state.history_lock:
+        state.history.clear()
+
+    await reply_markdown(
+        update,
+        context,
+        "Chat history cleared.",
+    )
 
 
+@owner_only
 async def set_system(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     state = get_state(update.effective_chat.id)
     if not context.args:
@@ -100,6 +178,8 @@ async def set_system(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         return
     state.config.system_prompt = " ".join(context.args)
     state.config.mode = "custom"
+    recalculate_chat_config(state.config)
+    await compress_history_if_needed(state)
     await reply_markdown(update, context, "System prompt updated.")
 
 
@@ -116,6 +196,7 @@ async def see_system(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     )
 
 
+@owner_only
 async def mode_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     state = get_state(update.effective_chat.id)
     if not context.args:
@@ -141,6 +222,8 @@ async def mode_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     state.config.mode = m
     state.config.system_prompt = MODES[m]
+    recalculate_chat_config(state.config)
+    await compress_history_if_needed(state)
     await reply_markdown(
         update,
         context,
@@ -148,6 +231,7 @@ async def mode_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     )
 
 
+@owner_only
 async def set_temperature(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     state = get_state(update.effective_chat.id)
     if not context.args:
@@ -174,13 +258,14 @@ async def see_temperature(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     await reply_markdown(update, context, f"Current temperature: `{state.config.temperature}`")
 
 
+@owner_only
 async def set_max_tokens(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     state = get_state(update.effective_chat.id)
     if not context.args:
         await reply_markdown(
             update,
             context,
-            "Usage: `/set_max_tokens 512` (0 = model default)",
+            "Usage: `/set_max_tokens 512` (0 = automatic safe limit)",
         )
         return
     try:
@@ -192,10 +277,12 @@ async def set_max_tokens(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await reply_markdown(update, context, "max_tokens must be >= 0.")
         return
     state.config.max_tokens = value
+    recalculate_chat_config(state.config)
+    await compress_history_if_needed(state)
     await reply_markdown(
         update,
         context,
-        f"max_tokens set to `{value}` (0 means model default).",
+        f"max_tokens set to `{value}` (0 selects an automatic safe limit).",
     )
 
 
@@ -216,12 +303,24 @@ async def context_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if len(cfg.system_prompt) > 200
         else cfg.system_prompt
     )
+    profile = cfg.model_profile
+    capabilities = ", ".join(profile.capabilities) if profile and profile.capabilities else "unknown"
+    gpu_text = (
+        f"{cfg.gpu.name}, {cfg.gpu.total_vram_bytes / (1024 ** 3):.1f} GiB VRAM"
+        if cfg.gpu and cfg.gpu.total_vram_bytes
+        else cfg.gpu.name if cfg.gpu else "not detected"
+    )
     text = (
         "**Current chat configuration**\n"
         f"- Model: `{cfg.model}`\n"
+        f"- Capabilities: `{capabilities}`\n"
+        f"- GPU: `{gpu_text}`\n"
         f"- Mode: `{cfg.mode}`\n"
         f"- Temperature: `{cfg.temperature}`\n"
-        f"- max_tokens: `{cfg.max_tokens}`\n"
+        f"- max_tokens setting: `{cfg.max_tokens}`\n"
+        f"- Effective output limit: `{cfg.max_output_tokens}`\n"
+        f"- Context: `{cfg.context_length}` tokens\n"
+        f"- History: `{history_token_count(state)}` / `{cfg.history_token_budget}` tokens\n"
         f"- System prompt (preview):\n"
         f"```\n{sys_preview}\n```"
     )
@@ -266,7 +365,8 @@ async def summarize_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             messages,
             state.config.model,
             state.config.temperature,
-            state.config.max_tokens,
+            state.config.max_output_tokens,
+            state.config.context_length,
         )
     except Exception as e:
         answer = f"Error summarizing: `{e}`"
@@ -307,7 +407,8 @@ async def summarize_before(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             messages,
             state.config.model,
             state.config.temperature,
-            state.config.max_tokens,
+            state.config.max_output_tokens,
+            state.config.context_length,
         )
     except Exception as e:
         answer = f"Error summarizing: `{e}`"
@@ -350,7 +451,8 @@ async def translate_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             messages,
             state.config.model,
             state.config.temperature,
-            state.config.max_tokens,
+            state.config.max_output_tokens,
+            state.config.context_length,
         )
     except Exception as e:
         answer = f"Error translating: `{e}`"
@@ -391,7 +493,21 @@ async def web_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
     else:
         # 2) Summarize sources into markdown for the model
-        sources_md = summarise_sources(sources, max_chars=4000)
+        #sources_md = summarise_sources(sources, max_chars=4000)
+        try:
+            sources = await asyncio.to_thread(web_search, query, 5)
+            sources_md = (
+                summarise_sources(sources, max_chars=4000)
+                if sources
+                else ""
+            )
+        except Exception as e:
+            await reply_markdown(
+                update,
+                context,
+                f"Error during web search: `{e}`",
+            )
+            return
 
         # Build a special prompt for web-augmented answering
         now = strftime("%Y-%m-%d", gmtime())
@@ -418,7 +534,8 @@ async def web_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             messages,
             state.config.model,
             state.config.temperature,
-            state.config.max_tokens,
+            state.config.max_output_tokens,
+            state.config.context_length,
         )
     except Exception as e:
         await reply_markdown(update, context, f"Error talking to Ollama: `{e}`")

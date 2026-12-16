@@ -1,357 +1,410 @@
-# TelegramBot – Local Ollama + Telegram Chatbot
+# TelegramBot — Local Ollama Chatbot
 
-TelegramBot is a Telegram bot that talks to local LLMs via Ollama.  
-It supports:
-
-- Text chat with multi-turn history (per Telegram chat)
-- Model switching (`/change_model`, `/see_models`, `/current_model`)
-- System prompts & modes (`/set_system`, `/mode`)
-- Web-augmented answers using DuckDuckGo (`/web`)
-- Summarization and translation helpers
-- Basic vision support: send an image and the bot asks a vision model (e.g. `llama3.2-vision`) to analyze it
-- Markdown → Telegram formatting (bold, italics, code blocks, etc.)
-
-By design, **no conversation data is persisted to disk**. When you restart the bot, it forgets everything.
+[Русский](#русский) · [English](#english)
 
 ---
 
-## Table of Contents
+## Русский
 
-- [Features](#features)
-- [Architecture Overview](#architecture-overview)
-- [Requirements](#requirements)
-- [1. Install Ollama](#1-install-ollama)
-- [2. Pull Models](#2-pull-models)
-- [3. Create a Telegram Bot](#3-create-a-telegram-bot)
-- [4. Clone & Install TelegramBot](#4-clone--install-telegrambot)
-- [5. Configure Environment](#5-configure-environment)
-- [6. Project Structure](#6-project-structure)
-- [7. Running the Bot](#7-running-the-bot)
-- [8. Commands](#8-commands)
-- [9. Privacy & Security](#9-privacy--security)
-- [10. Troubleshooting](#10-troubleshooting)
-- [License](#license)
+Telegram-бот для работы с локальными языковыми моделями через Ollama. Поддерживает текстовый диалог, анализ изображений, автоматическое OCR PDF, совместную обработку нескольких файлов, веб-поиск и адаптивное сжатие истории.
 
----
+История и настройки чатов хранятся только в памяти и сбрасываются при перезапуске.
 
-## Features
+### Возможности
 
-- **Local-first**: all LLM calls go to your local Ollama instance.
-- **Telegram-native UX**: slash commands, markdown formatting, inline help.
-- **Web search**: `/web <query>` uses DuckDuckGo (DDGS) and feeds results into the LLM for a better answer.
-- **Vision**: send an image (with an optional caption) and the bot calls a vision model.
-- **Per chat configuration** (in memory only):
-  - model
-  - system prompt
-  - mode
-  - temperature
-  - max tokens
+- Диалог с учётом контекста для каждого Telegram-чата.
+- Просмотр и переключение локальных моделей Ollama.
+- Системные промпты, режимы, температура и лимит генерации.
+- Определение возможностей модели, GPU и VRAM при запуске и смене модели.
+- Автоматический расчёт контекста, лимита ответа и бюджета истории.
+- Автоматическая суммаризация истории при превышении рассчитанного бюджета.
+- Анализ фотографий и изображений-документов vision-моделью.
+- Автоматическое извлечение текста из PDF и OCR сканированных страниц.
+- Объединение файлов Telegram-альбома в один общий запрос к модели.
+- Веб-поиск через DuckDuckGo с формированием ответа по результатам.
+- Суммаризация и перевод.
+- Преобразование Markdown в Telegram HTML и разбиение длинных ответов.
+- Команды изменения настроек доступны только владельцу бота.
 
----
+### Требования
 
-## Architecture Overview
+- Python 3.10 или новее.
+- Установленный и запущенный Ollama.
+- Telegram-бот, созданный через `@BotFather`.
+- Локальная модель Ollama. Для изображений нужна модель с поддержкой vision.
+- GPU рекомендуется для EasyOCR и больших моделей, но обработка текстового диалога может работать и на CPU.
 
-High-level:
-
-- **Telegram** → `python-telegram-bot`
-- **Commands & handlers** → Python modules (`telegrambot/commands.py`, `telegrambot/handlers.py`)
-- **LLM calls** → Ollama REST API (`/api/chat`)
-- **Web search** → DDGS (`core/web_tools.py`)
-- **Vision** → Ollama vision models (e.g. `llama3.2-vision`) with base64 images in the `images` field
-
----
-
-## Requirements
-
-- Python **3.10+** (recommended)
-- Ollama installed and running locally
-- A Telegram account + your own bot token from **@BotFather**
-- Basic `git` (optional but recommended)
-
-Python dependencies (handled via `requirements.txt`):
-
-- `python-telegram-bot`
-- `requests`
-- `chatgpt-md-converter`
-- `ddgs`
-
----
-
-## 1. Install Ollama
-
-Go to the official Ollama site and download the installer for your OS: https://ollama.com/
-
-You can check your installation using the command:
+### Установка
 
 ```bash
-ollama --version
+git clone https://github.com/odseg/TelegramBot.git
+cd TelegramBot
+python -m venv .venv
 ```
 
-Start the Ollama server if it’s not already running.
-
----
-
-## 2. Pull Models
-
-Pull at least one model.
-
-Example:
+Активация окружения:
 
 ```bash
-# Text only model (you can pick any you like)
-ollama pull llama3:8b
+# Linux / macOS
+source .venv/bin/activate
 
-# Multimodal model (for text/image analysis)
+# Windows PowerShell
+.venv\Scripts\Activate.ps1
+```
+
+Установка зависимостей и пример загрузки модели:
+
+```bash
+pip install -r requirements.txt
 ollama pull gemma3:4b
 ```
 
-You can browse available models on Ollama’s model library and in the CLI:
+### Настройка
 
-```bash
-ollama list
+Основные параметры находятся в `telegrambot/config.py`.
+
+| Параметр | Назначение |
+|---|---|
+| `BOT_TOKEN` | Токен Telegram-бота. В репозитории используется `PUT_YOUR_TOKEN_HERE`. |
+| `TELEGRAM_OWNER_ID` | Числовой Telegram ID владельца без кавычек. По умолчанию `None`. |
+| `OLLAMA_BASE_URL` | Адрес Ollama, по умолчанию `http://localhost:11434`. |
+| `DEFAULT_MODEL` | Модель, загружаемая при старте, например `gemma3:4b`. |
+| `DEFAULT_TEMPERATURE` | Начальная температура генерации, по умолчанию `0.4`. |
+| `DEFAULT_MAX_TOKENS` | Начальный лимит генерации. `0` включает автоматический безопасный лимит. |
+| `DOWNLOAD_DIR` | Каталог для временных изображений, по умолчанию `downloads`. |
+
+Пример:
+
+```python
+BOT_TOKEN = "1234567890:replace_with_your_token"
+TELEGRAM_OWNER_ID = 123456789
+DEFAULT_MODEL = "gemma3:4b"
+DEFAULT_TEMPERATURE = 0.4
+DEFAULT_MAX_TOKENS = 16384
 ```
 
----
+`BOT_TOKEN`, `OLLAMA_BASE_URL`, `DEFAULT_MODEL` и `DOWNLOAD_DIR` также поддерживают значения из соответствующих переменных окружения. `TELEGRAM_OWNER_ID` задаётся непосредственно в `config.py`.
 
-## 3. Create a Telegram Bot
+Чтобы узнать свой Telegram ID, можно отправить `/start` боту `@userinfobot`. Не используйте `@username` или номер телефона.
 
-1. Open Telegram.
-2. Search for **@BotFather** and start a chat.
-3. Send `/newbot` and follow the instructions:
-   - Choose a display name (e.g. `TelegramBot`)
-   - Choose a username ending with `bot` (e.g. `TelegramBot_bot`)
-4. BotFather will give you a **bot token**, which looks like:
+Если `TELEGRAM_OWNER_ID = None`, команды изменения настроек отключены для всех. Первый пользователь автоматически владельцем не становится.
 
-   ```text
-   1234567890:ABCdefGhIjkLmNoPQRstuVwxyz123456
-   ```
-
-5. Keep this token secret. You’ll set it as an environment variable in the next steps.
-
----
-
-## 4. Clone & Install TelegramBot
-
-Clone your fork / this repo and install dependencies:
-
-```bash
-git clone https://github.com/mlloliveira/telegrambot.git
-cd telegrambot
-
-# Optional but recommended:
-python -m venv .venv
-source .venv/bin/activate      # on Linux/macOS
-# .venv\Scripts\activate       # on Windows PowerShell
-
-pip install -r requirements.txt
-```
-
----
-
-## 5. Configure Environment
-
-You can configure TelegramBot via environment variables or by editing `telegrambot/config.py`.
-
-### Required
-
-- `TELEGRAM_BOT_TOKEN` – your token from BotFather
-
-### Optional
-
-- `OLLAMA_BASE_URL` – defaults to `http://localhost:11434`
-- `OLLAMA_DEFAULT_MODEL` – default text model (e.g. `gemma3:12b`)
-
-Example:
-
-```bash
-telegrambot/config.py
-
-TELEGRAM_BOT_TOKEN="1234567890:ABCdefGhIjkLmNoPQRstuVwxyz123456"
-OLLAMA_DEFAULT_MODEL="gemma3:12b"
-```
-
-
----
-
-## 6. Project Structure
-
-A typical layout looks like this:
-
-```text
-telegrambot/
-  README.md
-  requirements.txt
-  main.py
-
-  web/
-    __init__.py
-    web_tools.py        # DDGS / web search helpers
-
-  telegrambot/
-    __init__.py
-    config.py           # environment & modes
-    state.py            # per-chat config + history (in-memory)
-    markdown_utils.py   # markdown -> Telegram HTML
-    llm.py              # text chat with Ollama
-    vision.py           # image analysis with vision model
-    commands.py         # slash command handlers (help, web, etc.)
-    handlers.py         # text, photo & unknown handlers + registration
-```
-
-If you fork or copy this project, keep this structure so the imports work out of the box.
-
----
-
-## 7. Running the Bot
-
-From the project root:
+### Запуск
 
 ```bash
 python main.py
 ```
 
-You should see log output like:
+При запуске в журнал выводятся:
+
+- выбранная модель и её возможности;
+- видеокарта, VRAM и источник данных;
+- рассчитанный контекст;
+- бюджет истории и резерв для ответа.
+
+### Команды
+
+#### Изменение настроек — только владелец
+
+| Команда | Описание |
+|---|---|
+| `/change_model <name>` | Проверить установленную модель, переключиться на неё и пересчитать ресурсы. |
+| `/reset` | Очистить историю текущего чата. |
+| `/set_system <text>` | Установить пользовательский системный промпт. |
+| `/mode <name>` | Выбрать `default`, `coder`, `translator` или `teacher`. |
+| `/set_temperature <float>` | Установить температуру от `0.0` до `2.0`. |
+| `/set_max_tokens <int>` | Установить лимит генерации; `0` — автоматический безопасный лимит. |
+
+Значения `/set_temperature` и `/set_max_tokens` действуют до перезапуска. После него снова применяются `DEFAULT_TEMPERATURE` и `DEFAULT_MAX_TOKENS` из `config.py`.
+
+#### Чтение и обычная работа
+
+| Команда | Описание |
+|---|---|
+| `/start`, `/help` | Показать справку. |
+| `/see_models` | Показать модели локального Ollama. |
+| `/current_model` | Показать модель, возможности, vision и контекст. |
+| `/see_system` | Показать системный промпт. |
+| `/see_temperature` | Показать температуру. |
+| `/see_max_tokens` | Показать пользовательский лимит генерации. |
+| `/context` | Показать конфигурацию, GPU, VRAM и использование истории. |
+| `/ping` | Проверить отклик бота. |
+| `/summarize <text>` | Суммаризировать указанный текст без изменения истории. |
+| `/summarize_before` | Суммаризировать текущую историю. |
+| `/translate <lang> <text>` | Перевести текст. |
+| `/web <query>` | Выполнить поиск и ответить по результатам. |
+
+### PDF
+
+PDF обрабатывается автоматически, команды OCR не требуются:
+
+1. Извлекается существующий текстовый слой.
+2. Страницы без текстового слоя обрабатываются EasyOCR.
+3. Поддерживаются файлы до 20 МБ, обрабатываются первые 20 страниц.
+4. Полный распознанный текст не отправляется пользователю.
+5. Текст сохраняется в истории и используется для следующих вопросов вместо бинарного PDF.
+
+Без подписи бот возвращает короткое подтверждение. Если добавить подпись, например «Сделай выжимку», бот вернёт только ответ модели на это задание.
+
+### Несколько файлов в одном запросе
+
+Отправьте файлы одним Telegram-альбомом. Бот собирает элементы с одинаковым `media_group_id` и небольшую паузу ждёт остальные файлы.
+
+- PDF заменяются распознанным текстом.
+- Текстовые документы включаются под своими именами.
+- Изображения передаются в Ollama одним набором.
+- Подписи объединяются в общую инструкцию.
+- Модель вызывается один раз для всего альбома, возвращается один общий ответ.
+
+Одиночные файлы обрабатываются независимо обычным образом.
+
+### Адаптивная история
+
+Ollama `/api/show`, `/api/tags` и `/api/ps` используются для определения возможностей, размера и контекста модели. GPU определяется через `nvidia-smi`; в Windows доступен резервный метод CIM, значение VRAM которого может быть приблизительным.
+
+При расчёте резервируется место под системный промпт, ответ и служебный запас. Если доступны параметры архитектуры, дополнительно оценивается KV-cache. Оценка токенов приблизительная и не требует внешнего токенизатора.
+
+При превышении бюджета история суммаризируется фрагментами, а последние сообщения сохраняются без сжатия, если возможно. Если Ollama недоступна во время сжатия, старые данные аварийно обрезаются.
+
+### Структура
 
 ```text
-INFO - telegram.ext._application - Application started
+TelegramBot/
+├── main.py
+├── requirements.txt
+├── telegrambot/
+│   ├── capabilities.py      # модель, GPU, VRAM и бюджет контекста
+│   ├── commands.py          # команды и проверка владельца
+│   ├── config.py            # безопасные значения по умолчанию
+│   ├── handlers.py          # сообщения, документы, альбомы
+│   ├── history_manager.py   # автоматическое сжатие истории
+│   ├── llm.py               # текстовые запросы Ollama
+│   ├── markdown_utils.py    # Telegram HTML
+│   ├── ocr_handler.py       # PDF и OCR
+│   ├── state.py             # состояние чатов в памяти
+│   └── vision.py            # один или несколько изображений
+└── web/
+    └── web_tools.py         # DuckDuckGo
 ```
 
-Now open Telegram, find your bot by its username (e.g. `@TelegramBot_bot`), and send `/start`.
+### Конфиденциальность и безопасность
 
-The first message you see is the same as `/help`.
+- Сообщения проходят через серверы Telegram.
+- LLM-запросы отправляются в настроенный Ollama.
+- История не сохраняется на диск и удаляется при перезапуске.
+- Временные изображения удаляются после обработки.
+- Не публикуйте реальный токен, личный Telegram ID или загруженные документы.
+- Каталоги `.venv`, `downloads`, кэши и локальные копии исключены через `.gitignore`.
+
+### Устранение неполадок
+
+- **`ModuleNotFoundError`**: активируйте окружение и выполните `pip install -r requirements.txt`.
+- **Ollama недоступна**: проверьте `ollama list` и `OLLAMA_BASE_URL`.
+- **Изображения не работают**: выберите модель с возможностью `vision`.
+- **Команды настроек отклоняются**: укажите свой числовой `TELEGRAM_OWNER_ID` в `config.py` и перезапустите бота.
+- **VRAM определяется приблизительно**: проверьте работу `nvidia-smi`; резервный Windows CIM может сообщать неточный объём.
+
+### Лицензия
+
+MIT.
 
 ---
 
-## 8. Commands
+## English
 
-TelegramBot supports these commands (all per-chat):
+A Telegram bot for local language models running through Ollama. It supports multi-turn chat, image analysis, automatic PDF OCR, combined processing of file albums, web search, and adaptive history compression.
 
-- `/help`  
-  List all commands and what they do.
+Chat history and settings are stored in memory only and are reset when the bot restarts.
 
-- `/see_models`  
-  List all models known to the local Ollama server.
+### Features
 
-- `/current_model`  
-  Show the current model used in this chat.
+- Per-chat conversations with context.
+- Local Ollama model listing and switching.
+- System prompts, behavior modes, temperature, and output limits.
+- Model capability, GPU, and VRAM detection at startup and after model changes.
+- Automatic context, output reserve, and history-budget calculation.
+- Automatic history summarization when the calculated budget is exceeded.
+- Vision analysis for photos and image documents.
+- Automatic PDF text-layer extraction and OCR for scanned pages.
+- One combined model request for all files in a Telegram album.
+- DuckDuckGo web-augmented answers.
+- Summarization and translation helpers.
+- Markdown-to-Telegram HTML conversion and long-response splitting.
+- Owner-only settings commands.
 
-- `/change_model <name>`  
-  Switch to another model (e.g. `/change_model llama3.2-vision`).
+### Requirements
 
-- `/reset`  
-  Clear conversation history for this chat (config is kept).
+- Python 3.10 or newer.
+- Ollama installed and running.
+- A Telegram bot created with `@BotFather`.
+- A local Ollama model; image analysis requires a vision-capable model.
+- A GPU is recommended for EasyOCR and larger models, although text chat can run on CPU.
 
-- `/set_system <text>`  
-  Set a custom system prompt. For example:
-  ```text
-  /set_system You are a helpful bot. Be polite and nice.
-  ```
+### Installation
 
-- `/see_system`  
-  Show the current system prompt.
+```bash
+git clone https://github.com/odseg/TelegramBot.git
+cd TelegramBot
+python -m venv .venv
+```
 
-- `/mode <name>`  
-  Switch between predefined behavior modes (e.g. `default`, `coder`, `translator`, `teacher`).  
-  Internally this just swaps the system prompt.
+Activate the environment:
 
-- `/set_temperature <float>`  
-  Set creativity level, e.g. `/set_temperature 0.3`.
+```bash
+# Linux / macOS
+source .venv/bin/activate
 
-- `/see_temperature`  
-  Show current temperature.
+# Windows PowerShell
+.venv\Scripts\Activate.ps1
+```
 
-- `/set_max_tokens <int>`  
-  Limit how many new tokens the model generates (0 = model default).
+Install dependencies and download an example model:
 
-- `/see_max_tokens`  
-  Show the current `max_tokens` limit.
+```bash
+pip install -r requirements.txt
+ollama pull gemma3:4b
+```
 
-- `/context`  
-  Show a summary of the chat configuration and a preview of the system prompt.
+### Configuration
 
-- `/ping`  
-  Check that the bot is responsive and see the current model.
+The main settings are in `telegrambot/config.py`.
 
-- `/summarize <text>`  
-  Summarize the provided text (does not affect chat history).
+| Setting | Purpose |
+|---|---|
+| `BOT_TOKEN` | Telegram bot token. The repository contains `PUT_YOUR_TOKEN_HERE`. |
+| `TELEGRAM_OWNER_ID` | The owner's numeric Telegram user ID, without quotes. Defaults to `None`. |
+| `OLLAMA_BASE_URL` | Ollama URL; defaults to `http://localhost:11434`. |
+| `DEFAULT_MODEL` | Startup model, for example `gemma3:4b`. |
+| `DEFAULT_TEMPERATURE` | Initial generation temperature; defaults to `0.4`. |
+| `DEFAULT_MAX_TOKENS` | Initial output limit. `0` selects an automatic safe limit. |
+| `DOWNLOAD_DIR` | Temporary image directory; defaults to `downloads`. |
 
-- `/summarize_before`  
-  Summarize the last N messages in this chat.
+Example:
 
-- `/translate <lang> <text>`  
-  Translate text into a target language, for example:
-  ```text
-  /translate english Bonjour tout le monde
-  ```
+```python
+BOT_TOKEN = "1234567890:replace_with_your_token"
+TELEGRAM_OWNER_ID = 123456789
+DEFAULT_MODEL = "gemma3:4b"
+DEFAULT_TEMPERATURE = 0.4
+DEFAULT_MAX_TOKENS = 16384
+```
 
-- `/web <query>`  
-  Use DuckDuckGo (DDGS) to fetch web results, then pass the results + query into the model.  
-  The answer you see is produced by the LLM using those sources. For example:
+`BOT_TOKEN`, `OLLAMA_BASE_URL`, `DEFAULT_MODEL`, and `DOWNLOAD_DIR` also support their corresponding environment variables. `TELEGRAM_OWNER_ID` is set directly in `config.py`.
+
+You can obtain your numeric Telegram ID by sending `/start` to `@userinfobot`. Do not use an `@username` or phone number.
+
+While `TELEGRAM_OWNER_ID` is `None`, settings commands are disabled for everyone. The first user is never automatically made the owner.
+
+### Running
+
+```bash
+python main.py
+```
+
+Startup logs include the selected model and capabilities, GPU and VRAM source, effective context, history budget, and output reserve.
+
+### Commands
+
+#### Settings changes — owner only
+
+| Command | Description |
+|---|---|
+| `/change_model <name>` | Inspect an installed model, switch to it, and recalculate resource limits. |
+| `/reset` | Clear the current chat history. |
+| `/set_system <text>` | Set a custom system prompt. |
+| `/mode <name>` | Select `default`, `coder`, `translator`, or `teacher`. |
+| `/set_temperature <float>` | Set temperature from `0.0` to `2.0`. |
+| `/set_max_tokens <int>` | Set the output limit; `0` selects an automatic safe limit. |
+
+Changes made with `/set_temperature` and `/set_max_tokens` last until restart. Startup then loads `DEFAULT_TEMPERATURE` and `DEFAULT_MAX_TOKENS` from `config.py` again.
+
+#### Read-only and general commands
+
+| Command | Description |
+|---|---|
+| `/start`, `/help` | Show help. |
+| `/see_models` | List local Ollama models. |
+| `/current_model` | Show the model, capabilities, vision support, and context. |
+| `/see_system` | Show the system prompt. |
+| `/see_temperature` | Show the temperature. |
+| `/see_max_tokens` | Show the configured output setting. |
+| `/context` | Show configuration, GPU, VRAM, and history usage. |
+| `/ping` | Check responsiveness. |
+| `/summarize <text>` | Summarize arbitrary text without changing history. |
+| `/summarize_before` | Summarize the current conversation. |
+| `/translate <lang> <text>` | Translate text. |
+| `/web <query>` | Search the web and answer from the results. |
+
+### PDF files
+
+PDF files are processed automatically without OCR commands:
+
+1. The existing text layer is extracted.
+2. Pages without a text layer are processed with EasyOCR.
+3. Files up to 20 MB are accepted; at most the first 20 pages are processed.
+4. The full recognized text is not sent back to the user.
+5. Recognized text is retained in history for subsequent questions instead of the binary PDF.
+
+Without a caption, the bot returns a short confirmation. With a caption such as “Summarize this document,” it returns only the model's answer to that instruction.
+
+### Multiple files in one request
+
+Send the files as a single Telegram album. The bot groups updates with the same `media_group_id` and briefly waits for the remaining files.
+
+- PDFs are replaced with recognized text.
+- Text documents are included under their file names.
+- Images are attached to the same Ollama request.
+- Album captions are combined into one instruction.
+- The model is called once for the entire album and returns one answer.
+
+Single files retain their independent processing behavior.
+
+### Adaptive history
+
+Ollama `/api/show`, `/api/tags`, and `/api/ps` provide model capabilities, size, and context information. GPU detection uses `nvidia-smi`, with Windows CIM as an approximate fallback.
+
+The budget reserves space for the system prompt, generated answer, and a safety margin. KV-cache usage is also estimated when architecture metadata is available. Token counts are approximate and require no external tokenizer.
+
+Over-budget history is summarized in context-sized chunks, while recent messages are kept verbatim when possible. If Ollama is unavailable during compression, old data is trimmed as a fallback.
+
+### Project structure
+
 ```text
-  /web Who is the current president of the usa?
-  ```
+TelegramBot/
+├── main.py
+├── requirements.txt
+├── telegrambot/
+│   ├── capabilities.py      # model, GPU, VRAM, context budget
+│   ├── commands.py          # commands and owner authorization
+│   ├── config.py            # safe defaults
+│   ├── handlers.py          # messages, documents, albums
+│   ├── history_manager.py   # automatic history compression
+│   ├── llm.py               # Ollama text requests
+│   ├── markdown_utils.py    # Telegram HTML
+│   ├── ocr_handler.py       # PDF and OCR
+│   ├── state.py             # in-memory chat state
+│   └── vision.py            # single or multiple images
+└── web/
+    └── web_tools.py         # DuckDuckGo
+```
 
-### Images
+### Privacy and security
 
-You can also send **images** to the bot:
+- Messages pass through Telegram servers.
+- LLM requests go to the configured Ollama instance.
+- History is not persisted to disk and is cleared on restart.
+- Temporary images are deleted after processing.
+- Never publish a real token, personal Telegram ID, or downloaded documents.
+- `.venv`, `downloads`, caches, and local backup files are excluded through `.gitignore`.
 
-- Send a **photo** in the chat
-- Optional: add a **caption** like:
-  - “What does this chart show?”
-  - “Translate the text in this image into English.”
+### Troubleshooting
 
-The bot will:
+- **`ModuleNotFoundError`**: activate the environment and run `pip install -r requirements.txt`.
+- **Ollama is unavailable**: check `ollama list` and `OLLAMA_BASE_URL`.
+- **Images fail**: select a model advertising the `vision` capability.
+- **Settings commands are rejected**: set your numeric `TELEGRAM_OWNER_ID` in `config.py` and restart.
+- **VRAM is approximate**: check `nvidia-smi`; the Windows CIM fallback may report an inaccurate value.
 
-1. Download the image temporarily
-2. Send it to a vision model (e.g. `gemma3`)
-3. Reply with the model’s answer in Markdown (converted to Telegram formatting)
-4. Delete the temporary image file after use
+### License
 
----
-
-## 9. Privacy & Security
-
-- Conversation state (history, model choices, system prompts) is kept **in memory only**.
-  - When you restart `main.py`, the bot forgets past conversations.
-- Telegram messages still go through Telegram’s servers (like any normal Telegram chat).
-- No extra data is written to disk beyond:
-  - Temporary image files needed to send images to the vision model (in `PERSONALBOT_DOWNLOAD_DIR`), will be deleted immediately after use.
-- If you want stricter behavior, you can:
-  - Disable the vision handler entirely if you don’t want to store any images even temporarily
-
----
-
-## 10. Troubleshooting
-
-**Bot doesn’t respond**
-
-- Check that `TELEGRAM_BOT_TOKEN` is set correctly.
-- Make sure `python main.py` is running and there are no stack traces in the logs.
-
-**Ollama errors**
-
-- Ensure the Ollama service is running on `http://localhost:11434` (or adjust `OLLAMA_BASE_URL`).
-- Verify models are pulled:
-  ```bash
-  ollama list
-  ```
-
-**/web not working**
-
-- Check that `ddgs` is installed (`pip show ddgs`).
-- Ensure `core/web_tools.py` is present and importable.
-- Some networks / VPNs / DNS filters can block DDG; try again on a different network.
-
-**Images not working**
-
-- Confirm that your selected model is a vision-capable model and that you pulled it:
-  ```bash
-  ollama pull gemma3:12b
-  ```
-- Make sure the bot process has permission to write to `PERSONALBOT_DOWNLOAD_DIR`.
-
----
-
-## License
-
-This project is licensed under the [MIT License](https://mit-license.org/).
+MIT.

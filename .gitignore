@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.py123
+
+# Virtual environments
+.venv/
+venv/
+
+# Local configuration and secrets
+.env
+.env.*
+
+# Downloaded user content
+downloads/
+
+# Logs and OS files
+*.log
+.DS_Store
+Thumbs.db
+
+# Test and coverage output
+.pytest_cache/
+.coverage
+htmlcov/
