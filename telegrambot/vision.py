@@ -6,9 +6,7 @@ from __future__ import annotations
 import base64
 from typing import Any, Dict
 
-import requests
-
-from .config import OLLAMA_BASE_URL, VISION_MODEL
+from .config import VISION_MODEL
 from .state import ChatState
 
 
@@ -41,14 +39,13 @@ def analyze_images_with_ollama(
     state: ChatState,
 ) -> str:
     """Send one combined request with all supplied images and chat history."""
-    from .llm import build_ollama_messages
+    from .llm import build_ollama_messages, post_ollama_chat
 
     model = _choose_vision_model(state)
     images = [_encode_image_base64(path) for path in image_paths]
     messages = build_ollama_messages(state, question)
     messages[-1]["images"] = images
 
-    url = f"{OLLAMA_BASE_URL}/api/chat"
     payload: Dict[str, Any] = {
         "model": model,
         "messages": messages,
@@ -63,9 +60,7 @@ def analyze_images_with_ollama(
     if state.config.max_output_tokens > 0:
         payload["options"]["num_predict"] = state.config.max_output_tokens
 
-    resp = requests.post(url, json=payload, timeout=120)
-    resp.raise_for_status()
-    data = resp.json()
+    data = post_ollama_chat(payload, timeout=120)
     return data["message"]["content"]
 
 
