@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, List
 
 import requests
 
 from .config import OLLAMA_BASE_URL
 from .state import ChatState
+
+
+logger = logging.getLogger(__name__)
 
 
 def call_ollama_chat(
@@ -25,6 +29,9 @@ def call_ollama_chat(
         "model": model,
         "messages": messages,
         "stream": False,
+        # Thinking tokens share num_predict with the answer on thinking models.
+        # Disable hidden reasoning so it cannot leave a truncated visible reply.
+        "think": False,
         "options": {"temperature": temperature},
     }
     if max_tokens > 0:
@@ -35,7 +42,24 @@ def call_ollama_chat(
     resp = requests.post(url, json=payload, timeout=240)
     resp.raise_for_status()
     data = resp.json()
-    return data["message"]["content"]
+    message = data["message"]
+    content = message["content"]
+    done_reason = data.get("done_reason")
+    logger.info(
+        "Ollama response: model=%s, done_reason=%s, "
+        "prompt_tokens=%s, output_tokens=%s, content_chars=%d",
+        model,
+        done_reason,
+        data.get("prompt_eval_count"),
+        data.get("eval_count"),
+        len(content),
+    )
+    if done_reason == "length":
+        logger.warning(
+            "Ollama stopped at num_predict=%s; the answer may be incomplete",
+            max_tokens,
+        )
+    return content
 
 
 def build_ollama_messages(state: ChatState, user_text: str) -> List[Dict[str, str]]:

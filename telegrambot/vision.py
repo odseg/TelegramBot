@@ -53,6 +53,8 @@ def analyze_images_with_ollama(
         "model": model,
         "messages": messages,
         "stream": False,
+        # Keep hidden reasoning from consuming the visible response budget.
+        "think": False,
         "options": {
             "temperature": state.config.temperature,
             "num_ctx": state.config.context_length,

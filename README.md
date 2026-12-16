@@ -22,6 +22,7 @@ Telegram-бот для работы с локальными языковыми �
 - Автоматическое извлечение текста из PDF и OCR сканированных страниц.
 - Объединение файлов Telegram-альбома в один общий запрос к модели.
 - Веб-поиск через DuckDuckGo с формированием ответа по результатам.
+- Анализ веб-страниц и прямых ссылок на PDF, изображения и текстовые файлы.
 - Суммаризация и перевод.
 - Преобразование Markdown в Telegram HTML и разбиение длинных ответов.
 - Команды изменения настроек доступны только владельцу бота.
@@ -134,6 +135,18 @@ python main.py
 | `/translate <lang> <text>` | Перевести текст. |
 | `/web <query>` | Выполнить поиск и ответить по результатам. |
 
+### Ссылки
+
+Бот автоматически обрабатывает HTTP(S)-ссылки в обычном сообщении:
+
+- с веб-страниц извлекается основной текст;
+- прямые ссылки на текстовые файлы загружаются и передаются модели;
+- PDF проходят извлечение текстового слоя и OCR сканированных страниц;
+- изображения анализируются vision-моделью;
+- несколько ссылок и текст задания объединяются в один общий запрос.
+
+За одно сообщение обрабатываются первые 5 ссылок. Ограничения: текстовые файлы — 1 МБ, HTML — 5 МБ, PDF и изображения — 20 МБ, извлечённый текст одного источника — 30 000 символов. Ссылки на локальные и частные сети блокируются. Временные изображения удаляются после обработки, распознанный PDF отдельно не отправляется пользователю.
+
 ### PDF
 
 PDF обрабатывается автоматически, команды OCR не требуются:
@@ -178,6 +191,7 @@ TelegramBot/
 │   ├── config.py            # безопасные значения по умолчанию
 │   ├── handlers.py          # сообщения, документы, альбомы
 │   ├── history_manager.py   # автоматическое сжатие истории
+│   ├── link_loader.py       # загрузка ссылок, HTML и прямых файлов
 │   ├── llm.py               # текстовые запросы Ollama
 │   ├── markdown_utils.py    # Telegram HTML
 │   ├── ocr_handler.py       # PDF и OCR
@@ -228,6 +242,7 @@ Chat history and settings are stored in memory only and are reset when the bot r
 - Automatic PDF text-layer extraction and OCR for scanned pages.
 - One combined model request for all files in a Telegram album.
 - DuckDuckGo web-augmented answers.
+- Webpage reading plus direct links to PDFs, images, and text files.
 - Summarization and translation helpers.
 - Markdown-to-Telegram HTML conversion and long-response splitting.
 - Owner-only settings commands.
@@ -335,6 +350,18 @@ Changes made with `/set_temperature` and `/set_max_tokens` last until restart. S
 | `/translate <lang> <text>` | Translate text. |
 | `/web <query>` | Search the web and answer from the results. |
 
+### Links
+
+The bot automatically processes HTTP(S) links in ordinary messages:
+
+- extracts readable text from webpages;
+- downloads text files and includes them in the model request;
+- extracts PDF text layers and uses OCR for scanned pages;
+- sends directly linked images to the vision model;
+- combines multiple links and the user's instruction into one request.
+
+At most the first 5 links are processed per message. Limits: text files — 1 MB, HTML — 5 MB, PDFs and images — 20 MB, extracted text per source — 30,000 characters. Local and private-network targets are blocked. Temporary images are deleted after processing, and recognized PDF text is not sent back as a separate file.
+
 ### PDF files
 
 PDF files are processed automatically without OCR commands:
@@ -379,6 +406,7 @@ TelegramBot/
 │   ├── config.py            # safe defaults
 │   ├── handlers.py          # messages, documents, albums
 │   ├── history_manager.py   # automatic history compression
+│   ├── link_loader.py       # URL, HTML, and direct-file loading
 │   ├── llm.py               # Ollama text requests
 │   ├── markdown_utils.py    # Telegram HTML
 │   ├── ocr_handler.py       # PDF and OCR

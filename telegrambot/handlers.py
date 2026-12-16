@@ -20,6 +20,12 @@ from .history_manager import append_exchange
 from .ocr_handler import OCRHandler
 from .markdown_utils import reply_markdown
 from .llm import build_ollama_messages, call_ollama_chat
+from .link_loader import (
+    MAX_LINKS_PER_MESSAGE,
+    extract_urls,
+    load_link,
+    remove_urls,
+)
 from .vision import analyze_image_with_ollama, analyze_images_with_ollama
 from .config import DOWNLOAD_DIR
 from . import commands as cmd
@@ -169,6 +175,129 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     await append_exchange(state, user_text, answer)
 
     await reply_markdown(update, context, answer)
+
+
+async def handle_link_message(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    ocr: OCRHandler,
+    urls: list[str],
+) -> None:
+    """Download all links and analyze them together with the user's instruction."""
+    message = update.message
+    if not message or not message.text:
+        return
+
+    state = get_state(update.effective_chat.id)
+    selected_urls = urls[:MAX_LINKS_PER_MESSAGE]
+    results = await asyncio.gather(
+        *(asyncio.to_thread(load_link, url) for url in selected_urls)
+    )
+
+    content_parts: list[str] = []
+    image_paths: list[str] = []
+    successful_sources = 0
+
+    try:
+        for source_url, result in zip(selected_urls, results):
+            if result.error:
+                content_parts.append(
+                    f"--- Ссылка: {source_url} ---\n"
+                    f"[Не удалось обработать: {result.error}]"
+                )
+                continue
+
+            if result.kind == "pdf":
+                try:
+                    recognized_text = await ocr.extract_pdf_text(result.data)
+                except Exception as exc:
+                    content_parts.append(
+                        f"--- PDF «{result.name}», {result.url} ---\n"
+                        f"[Ошибка обработки PDF: {exc}]"
+                    )
+                    continue
+                content_parts.append(
+                    f"--- PDF «{result.name}», {result.url} ---\n"
+                    f"{recognized_text}"
+                )
+                successful_sources += 1
+                continue
+
+            if result.kind == "image" and result.file_path:
+                image_paths.append(str(result.file_path))
+                content_parts.append(
+                    f"[Изображение «{result.name}»: {result.url}]"
+                )
+                successful_sources += 1
+                continue
+
+            if result.kind in {"webpage", "text"}:
+                source_type = "Веб-страница" if result.kind == "webpage" else "Файл"
+                content_parts.append(
+                    f"--- {source_type} «{result.name}», {result.url} ---\n"
+                    f"{result.text}"
+                )
+                successful_sources += 1
+
+        if len(urls) > MAX_LINKS_PER_MESSAGE:
+            content_parts.append(
+                f"[Обработаны только первые {MAX_LINKS_PER_MESSAGE} ссылок; "
+                f"пропущено: {len(urls) - MAX_LINKS_PER_MESSAGE}]"
+            )
+
+        if not successful_sources:
+            errors = "\n".join(
+                f"• {url}: {result.error or 'неподдерживаемое содержимое'}"
+                for url, result in zip(selected_urls, results)
+            )
+            await message.reply_text(
+                f"Не удалось обработать содержимое ссылок.\n{errors}"
+            )
+            return
+
+        request = remove_urls(message.text).strip()
+        if not request:
+            request = (
+                "Проанализируй содержимое всех ссылок как единый набор материалов. "
+                "Опиши основное содержание и учитывай связи между источниками."
+            )
+
+        combined_text = (
+            f"{request}\n\n"
+            f"Количество обработанных источников: {successful_sources}\n\n"
+            + "\n\n".join(content_parts)
+        )
+
+        if image_paths:
+            answer = await asyncio.to_thread(
+                analyze_images_with_ollama,
+                image_paths,
+                combined_text,
+                state,
+            )
+        else:
+            messages = build_ollama_messages(state, combined_text)
+            answer = await asyncio.to_thread(
+                call_ollama_chat,
+                messages,
+                state.config.model,
+                state.config.temperature,
+                state.config.max_output_tokens,
+                state.config.context_length,
+            )
+
+        await append_exchange(state, combined_text, answer)
+        await reply_markdown(update, context, answer)
+    except Exception as exc:
+        logging.exception("Error processing message links")
+        await reply_markdown(update, context, f"Error processing links: `{exc}`")
+    finally:
+        for image_path in image_paths:
+            try:
+                Path(image_path).unlink(missing_ok=True)
+            except Exception as exc:
+                logging.warning(f"Could not delete linked image {image_path}: {exc}")
+
 
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Analyze a photo or an image document with a vision model."""
@@ -502,6 +631,18 @@ def register_handlers(application: Application) -> None:
         await append_exchange(state, caption, answer)
         await reply_markdown(update, context, answer)
 
+    async def route_message(
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+    ) -> None:
+        """Read links when present; keep ordinary messages on the fast path."""
+        text = update.message.text if update.message else None
+        urls = extract_urls(text) if text else []
+        if urls:
+            await handle_link_message(update, context, ocr, urls)
+            return
+        await handle_message(update, context)
+
     # Commands must precede message handlers so they never reach the LLM as text.
     application.add_handler(CommandHandler("start", cmd.start))
     application.add_handler(CommandHandler("help", cmd.help_command))
@@ -532,7 +673,7 @@ def register_handlers(application: Application) -> None:
         route_document,
     ))
     application.add_handler(
-        MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message)
+        MessageHandler(filters.TEXT & ~filters.COMMAND, route_message)
     )
 
     # Unknown commands must remain last.
