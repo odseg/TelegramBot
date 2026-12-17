@@ -22,6 +22,29 @@ def _messages_token_count(messages: List[Dict[str, Any]]) -> int:
     )
 
 
+def _normalize_messages(
+    messages: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Merge all system messages into one leading block required by chat templates."""
+    system_parts = [
+        str(message.get("content") or "").strip()
+        for message in messages
+        if message.get("role") == "system"
+        and str(message.get("content") or "").strip()
+    ]
+    normalized: List[Dict[str, Any]] = []
+    if system_parts:
+        normalized.append(
+            {"role": "system", "content": "\n\n".join(system_parts)}
+        )
+    normalized.extend(
+        dict(message)
+        for message in messages
+        if message.get("role") != "system"
+    )
+    return normalized
+
+
 def _fit_messages_to_context(
     messages: List[Dict[str, Any]],
     max_tokens: int,
@@ -81,7 +104,7 @@ def post_ollama_chat(payload: Dict[str, Any], timeout: int = 240) -> Dict[str, A
     options = payload.get("options") or {}
     context_length = options.get("num_ctx")
     max_tokens = options.get("num_predict") or 0
-    original_messages = payload.get("messages") or []
+    original_messages = _normalize_messages(payload.get("messages") or [])
     fitting_context = context_length
 
     for attempt in range(2):
